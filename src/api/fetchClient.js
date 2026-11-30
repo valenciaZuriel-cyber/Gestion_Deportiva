@@ -1,37 +1,20 @@
 const BASE_URL = import.meta.env.VITE_API_URL || 'https://proyecto-idgs9-v1.onrender.com';
 const APP_TOKEN = import.meta.env.VITE_API_APP_TOKEN || '';
 
-const MENSAJE_CUENTA_DESACTIVADA =
-  'Tu cuenta está desactivada. Comunícate con el administrador.';
-
-function esCuentaDesactivada(data, detalleError = '') {
-  const texto = String(detalleError).toLowerCase();
-  const estatus = String(
-    data?.estatus ?? data?.estado ?? data?.user?.estatus ?? data?.user?.estado ?? ''
-  ).toUpperCase();
-
-  return (
-    texto.includes('desactivad') ||
-    texto.includes('inactiv') ||
-    texto.includes('suspendid') ||
-    texto.includes('bloquead') ||
-    texto.includes('disabled') ||
-    texto.includes('inactive') ||
-    data?.activo === false ||
-    data?.active === false ||
-    data?.user?.activo === false ||
-    data?.user?.active === false ||
-    estatus === 'INACTIVO' ||
-    estatus === 'DESACTIVADO' ||
-    estatus === 'INACTIVE' ||
-    estatus === 'DISABLED'
-  );
+function cerrarSesionYRedirigir(motivo = '') {
+  localStorage.removeItem('sesion_deportes');
+  if (motivo) {
+    sessionStorage.setItem('auth_notice', motivo);
+  }
+  if (window.location.pathname !== '/login' && window.location.pathname !== '/') {
+    window.location.replace('/login');
+  }
 }
 
 async function request(endpoint, options = {}) {
-  const sesionRaw = localStorage.getItem('sesion_deportes');
   let sesion = {};
   try {
+    const sesionRaw = localStorage.getItem('sesion_deportes');
     sesion = sesionRaw ? JSON.parse(sesionRaw) : {};
   } catch {
     sesion = {};
@@ -57,42 +40,41 @@ async function request(endpoint, options = {}) {
   });
 
   const data = await response.json().catch(() => null);
-  const detalleError = data?.message || data?.error || data?.detail || '';
+  const detalle = String(data?.message || data?.error || '').toLowerCase();
   const esLogin = endpoint.includes('/auth/login');
+  const esEndpointAdminUsuarios = /\/api\/users\/\d+\/(status|role)/.test(endpoint);
 
-  if (esCuentaDesactivada(data, detalleError)) {
-    localStorage.removeItem('sesion_deportes');
-    if (
-      !esLogin &&
-      typeof window !== 'undefined' &&
-      window.location.pathname !== '/login' &&
-      window.location.pathname !== '/'
-    ) {
-      window.location.replace('/login');
-    }
-    throw new Error(MENSAJE_CUENTA_DESACTIVADA);
-  }
-
+  // 401: Sesión inválida, expirada o cuenta desactivada del usuario actual
   if (response.status === 401) {
-    localStorage.removeItem('sesion_deportes');
-    if (!esLogin && window.location.pathname !== '/login' && window.location.pathname !== '/') {
-      window.location.replace('/login');
+    const esDesactivada = detalle.includes('desactivad') || detalle.includes('inactiv');
+    const mensaje = esDesactivada
+      ? 'Tu cuenta está desactivada. Contacta a Coordinación Deportiva.'
+      : esLogin
+        ? data?.message || 'Correo o contraseña incorrectos (401).'
+        : 'Sesión expirada o no autorizada (401).';
+
+    if (!esLogin) {
+      cerrarSesionYRedirigir(mensaje);
     }
-    throw new Error(
-      esLogin
-        ? 'Correo o contraseña incorrectos (401).'
-        : 'Sesión expirada o no autorizada (401).'
-    );
+    throw new Error(mensaje);
   }
 
+  // 403: Sin permisos o cuenta desactivada del usuario que hace la petición
   if (response.status === 403) {
-    throw new Error(detalleError || 'Acceso restringido (403).');
+    const esDesactivada = detalle.includes('desactivad') || detalle.includes('inactiv');
+    if (esDesactivada && !esLogin && !esEndpointAdminUsuarios) {
+      const msg = 'Tu cuenta ha sido desactivada. Contacta a Coordinación Deportiva.';
+      cerrarSesionYRedirigir(msg);
+      throw new Error(msg);
+    }
+    throw new Error(data?.message || 'Acceso restringido (403).');
   }
 
   if (!response.ok) {
-    throw new Error(detalleError || `Error HTTP ${response.status}`);
+    throw new Error(data?.message || `Error HTTP ${response.status}`);
   }
 
+  // Si response.ok es true (200 OK), nunca cerramos la sesión del ADMIN actual
   return data;
 }
 
