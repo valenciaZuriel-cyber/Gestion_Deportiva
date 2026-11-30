@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
-import { Plus, Pencil, Search, CheckCircle } from 'lucide-react';
+import { Plus, Pencil, Search, CheckCircle, UserCheck, UserX } from 'lucide-react';
 import Sidebar from '../components/Sidebar';
-import apiFetch from '../api/fetchClient';
+import fetchClient from '../api/fetchClient';
 
 function obtenerEnteroPositivo(valor) {
   const num = Number(valor);
@@ -28,6 +28,54 @@ function normalizarItem(raw, idx) {
   };
 }
 
+function obtenerNombreSolicitante(loan) {
+  if (typeof loan?.usuario === 'string' && loan.usuario.trim()) {
+    return loan.usuario.trim();
+  }
+  return (
+    loan?.usuario?.nombre ||
+    loan?.usuario?.name ||
+    loan?.user?.nombre ||
+    loan?.user?.name ||
+    loan?.solicitante ||
+    loan?.nombreUsuario ||
+    loan?.usuarioNombre ||
+    'Sin nombre'
+  );
+}
+
+function obtenerMatriculaSolicitante(loan) {
+  return (
+    loan?.matricula ||
+    loan?.usuario?.matricula ||
+    loan?.user?.matricula ||
+    '-'
+  );
+}
+
+function obtenerNombreArticuloPrestado(loan) {
+  if (typeof loan?.item === 'string' && loan.item.trim()) {
+    return loan.item.trim();
+  }
+  return (
+    loan?.item?.nombre ||
+    loan?.item?.name ||
+    loan?.itemNombre ||
+    loan?.articulo ||
+    'Artículo'
+  );
+}
+
+function estaUsuarioActivo(user) {
+  if (typeof user?.activo === 'boolean') return user.activo;
+  if (typeof user?.active === 'boolean') return user.active;
+  const estadoStr = String(user?.estatus ?? user?.estado ?? '').toUpperCase();
+  if (estadoStr === 'INACTIVO' || estadoStr === 'DESACTIVADO' || estadoStr === 'FALSE') {
+    return false;
+  }
+  return true;
+}
+
 export default function AdminPanel() {
   const [activeTab, setActiveTab] = useState('items'); // 'items' | 'loans' | 'users'
   const [items, setItems] = useState([]);
@@ -37,23 +85,31 @@ export default function AdminPanel() {
   const [submittingId, setSubmittingId] = useState(null);
   const [feedback, setFeedback] = useState({ type: '', text: '' });
 
-  const [itemModal, setItemModal] = useState(null); // null | { mode: 'create' | 'edit', data: {...} }
+  const [itemModal, setItemModal] = useState(null);
   const [returnForm, setReturnForm] = useState({});
   const [searchUser, setSearchUser] = useState('');
 
-  const cargarTodo = useCallback(async () => {
-    setLoading(true);
-    setFeedback({ type: '', text: '' });
+  const cargarTodo = useCallback(async ({ silencioso = false } = {}) => {
+    if (!silencioso) {
+      setLoading(true);
+      setFeedback({ type: '', text: '' });
+    }
     try {
       const [resItems, resLoans, resUsers] = await Promise.all([
-        apiFetch.get('/api/sports/items'),
-        apiFetch.get('/api/sports/loans'),
-        apiFetch.get('/api/users'),
+        fetchClient.get('/api/sports/items'),
+        fetchClient.get('/api/sports/loans'),
+        fetchClient.get('/api/users'),
       ]);
 
-      const listaItems = Array.isArray(resItems) ? resItems : resItems?.items || resItems?.data || [];
-      const listaLoans = Array.isArray(resLoans) ? resLoans : resLoans?.loans || resLoans?.data || [];
-      const listaUsers = Array.isArray(resUsers) ? resUsers : resUsers?.users || resUsers?.data || [];
+      const listaItems = Array.isArray(resItems)
+        ? resItems
+        : resItems?.items || resItems?.data || [];
+      const listaLoans = Array.isArray(resLoans)
+        ? resLoans
+        : resLoans?.loans || resLoans?.data || [];
+      const listaUsers = Array.isArray(resUsers)
+        ? resUsers
+        : resUsers?.users || resUsers?.data || [];
 
       setItems(listaItems.map(normalizarItem));
       setLoans(
@@ -63,7 +119,9 @@ export default function AdminPanel() {
     } catch (err) {
       setFeedback({ type: 'error', text: err.message || 'Error al cargar datos del panel.' });
     } finally {
-      setLoading(false);
+      if (!silencioso) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -79,7 +137,7 @@ export default function AdminPanel() {
 
     try {
       if (mode === 'create') {
-        await apiFetch.post('/api/sports/items', {
+        await fetchClient.post('/api/sports/items', {
           codigo: data.codigo.trim(),
           nombre: data.nombre.trim(),
           deporte: data.deporte,
@@ -91,7 +149,7 @@ export default function AdminPanel() {
         if (!itemId) {
           throw new Error('El ID del artículo debe ser un número entero positivo.');
         }
-        await apiFetch.patch(`/api/sports/items/${itemId}`, {
+        await fetchClient.patch(`/api/sports/items/${itemId}`, {
           nombre: data.nombre.trim(),
           deporte: data.deporte,
           estadoFisico: data.estadoFisico,
@@ -99,7 +157,7 @@ export default function AdminPanel() {
         });
       }
       setItemModal(null);
-      await cargarTodo();
+      await cargarTodo({ silencioso: true });
       setFeedback({
         type: 'ok',
         text: mode === 'create' ? 'Ítem creado correctamente.' : 'Ítem actualizado correctamente.',
@@ -109,7 +167,7 @@ export default function AdminPanel() {
     }
   };
 
-  // 2. Recepción / liberación de material usando loanId entero positivo
+  // 2. Liberación de material ahí mismo en Recepción de Material + mensaje en pantalla
   const handleReceiveMaterial = async (loan) => {
     const loanId = obtenerEnteroPositivo(loan?.loanId ?? loan?.id);
     if (!loanId) {
@@ -121,54 +179,98 @@ export default function AdminPanel() {
     }
 
     const current = returnForm[loanId] || { estadoDevolucion: 'BUENO', notas: '' };
+    const nombreArticulo = obtenerNombreArticuloPrestado(loan);
     setSubmittingId(loanId);
     setFeedback({ type: '', text: '' });
 
     try {
-      await apiFetch.patch(`/api/sports/loans/${loanId}/return`, {
+      await fetchClient.patch(`/api/sports/loans/${loanId}/return`, {
         estadoDevolucion: current.estadoDevolucion,
         notas: current.notas.trim(),
       });
-      await cargarTodo();
-      setFeedback({ type: 'ok', text: `Préstamo #${loanId} recibido y stock liberado.` });
+
+      setLoans((prev) =>
+        prev.filter((l) => obtenerEnteroPositivo(l?.loanId ?? l?.id) !== loanId)
+      );
+      setActiveTab('loans');
+      await cargarTodo({ silencioso: true });
+      setFeedback({
+        type: 'ok',
+        text: `Se liberó el material ${nombreArticulo} correctamente.`,
+      });
     } catch (err) {
-      setFeedback({ type: 'error', text: err.message || 'No se pudo recibir el material.' });
+      setFeedback({ type: 'error', text: err.message || 'No se pudo liberar el material.' });
     } finally {
       setSubmittingId(null);
     }
   };
 
-  // 3. Gestión de roles de usuario (USER / ADMIN)
+  // 3a. Activar o desactivar usuario con mensaje de confirmación
+  const handleToggleUserStatus = async (user) => {
+    const uid = obtenerEnteroPositivo(user?.id ?? user?._id);
+    if (!uid) {
+      setFeedback({ type: 'error', text: 'El ID de usuario debe ser un número entero positivo.' });
+      return;
+    }
+
+    const activoActual = estaUsuarioActivo(user);
+    const nuevoEstado = !activoActual;
+
+    setFeedback({ type: '', text: '' });
+    try {
+      await fetchClient.patch(`/api/users/${uid}/status`, {
+        activo: nuevoEstado,
+        estatus: nuevoEstado ? 'ACTIVO' : 'INACTIVO',
+      });
+
+      setUsers((prev) =>
+        prev.map((u) =>
+          (u?.id ?? u?._id) === (user?.id ?? user?._id)
+            ? { ...u, activo: nuevoEstado, estatus: nuevoEstado ? 'ACTIVO' : 'INACTIVO' }
+            : u
+        )
+      );
+
+      const nombreUsr = user?.nombre || user?.name || user?.email || '';
+      setFeedback({
+        type: 'ok',
+        text: nuevoEstado
+          ? `Se activó el usuario ${nombreUsr}.`.trim()
+          : `Se desactivó el usuario ${nombreUsr}.`.trim(),
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err.message || 'No se pudo cambiar el estado del usuario.',
+      });
+    }
+  };
+
+  // 3b. Gestión de roles de usuario (USER / ADMIN)
   const handleRoleChange = async (userIdRaw, newRole) => {
-  const userId = obtenerEnteroPositivo(userIdRaw);
-  if (!userId) {
-    setFeedback({
-      type: 'error',
-      text: 'El ID de usuario debe ser un número entero positivo.',
-    });
-    return;
-  }
+    const userId = obtenerEnteroPositivo(userIdRaw);
+    if (!userId) {
+      setFeedback({ type: 'error', text: 'El ID de usuario debe ser un número entero positivo.' });
+      return;
+    }
 
-  const rolNormalizado = String(newRole).toUpperCase();
-  setFeedback({ type: '', text: '' });
-
-  try {
-    await apiFetch.patch(`/api/users/${userId}/role`, { rol: rolNormalizado });
-    await cargarTodo();
-    setFeedback({ type: 'ok', text: `Rol actualizado a ${rolNormalizado}.` });
-  } catch (err) {
-    setFeedback({
-      type: 'error',
-      text: err.message || 'No se pudo actualizar el rol.',
-    });
-  }
-};
+    const rolNormalizado = String(newRole).toUpperCase();
+    setFeedback({ type: '', text: '' });
+    try {
+      await fetchClient.patch(`/api/users/${userId}/role`, { rol: rolNormalizado });
+      await cargarTodo({ silencioso: true });
+      setFeedback({ type: 'ok', text: `Rol actualizado a ${rolNormalizado}.` });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message || 'No se pudo actualizar el rol.' });
+    }
+  };
 
   const filteredUsers = users.filter((u) => {
     const q = searchUser.toLowerCase();
     return (
       String(u?.nombre ?? u?.name ?? '').toLowerCase().includes(q) ||
-      String(u?.matricula ?? '').toLowerCase().includes(q)
+      String(u?.matricula ?? '').toLowerCase().includes(q) ||
+      String(u?.email ?? '').toLowerCase().includes(q)
     );
   });
 
@@ -179,32 +281,40 @@ export default function AdminPanel() {
         <h1>Panel de Coordinación Deportiva</h1>
 
         {feedback.text && (
-          <p
+          <div
+            role="status"
             className={feedback.type === 'error' ? 'error-text' : ''}
             style={{
-              marginTop: 10,
-              color: feedback.type === 'error' ? '#D07B7B' : '#2e6f2e',
+              marginTop: 12,
+              marginBottom: 12,
+              padding: '10px 14px',
+              borderRadius: 8,
+              backgroundColor: feedback.type === 'error' ? '#fdecec' : '#eaf7ea',
+              color: feedback.type === 'error' ? '#b83b3b' : '#236623',
               fontWeight: 600,
             }}
           >
             {feedback.text}
-          </p>
+          </div>
         )}
 
         <div className="tabs-header">
           <button
+            type="button"
             className={`tab-btn ${activeTab === 'items' ? 'active' : ''}`}
             onClick={() => setActiveTab('items')}
           >
             1. Alta y Edición de Ítems
           </button>
           <button
+            type="button"
             className={`tab-btn ${activeTab === 'loans' ? 'active' : ''}`}
             onClick={() => setActiveTab('loans')}
           >
             2. Recepción de Material ({loans.length})
           </button>
           <button
+            type="button"
             className={`tab-btn ${activeTab === 'users' ? 'active' : ''}`}
             onClick={() => setActiveTab('users')}
           >
@@ -216,11 +326,12 @@ export default function AdminPanel() {
           <p>Cargando información...</p>
         ) : (
           <>
-            {/* PESTAÑA 1: ALTA Y EDICIÓN DE ÍTEMS */}
+            {/* SECCIÓN 1: ALTA Y EDICIÓN DE ÍTEMS */}
             {activeTab === 'items' && (
               <div>
                 <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 16 }}>
                   <button
+                    type="button"
                     className="btn btn-primary"
                     onClick={() =>
                       setItemModal({
@@ -271,6 +382,7 @@ export default function AdminPanel() {
                           </td>
                           <td>
                             <button
+                              type="button"
                               className="btn btn-ghost"
                               onClick={() => setItemModal({ mode: 'edit', data: { ...item } })}
                             >
@@ -285,7 +397,7 @@ export default function AdminPanel() {
               </div>
             )}
 
-            {/* PESTAÑA 2: RECEPCIÓN DE MATERIAL */}
+            {/* SECCIÓN 2: RECEPCIÓN / LIBERACIÓN DE MATERIAL */}
             {activeTab === 'loans' && (
               <div className="table-card">
                 <table className="data-table">
@@ -306,30 +418,21 @@ export default function AdminPanel() {
                       const formKey = loanIdNum ?? rowKey;
                       const current = returnForm[formKey] || { estadoDevolucion: 'BUENO', notas: '' };
 
-                      const nombreEstudiante =
-                        typeof loan?.usuario === 'string'
-                          ? loan.usuario
-                          : loan?.usuario?.nombre || loan?.user?.nombre || 'Sin nombre';
-                      const matriculaEstudiante =
-                        loan?.matricula || loan?.usuario?.matricula || loan?.user?.matricula || '-';
-                      const nombreMaterial =
-                        typeof loan?.item === 'string'
-                          ? loan.item
-                          : loan?.item?.nombre || loan?.itemNombre || 'Sin nombre';
-
                       return (
                         <tr key={rowKey}>
                           <td>
-                            <strong>{nombreEstudiante}</strong>
+                            <strong>{obtenerNombreSolicitante(loan)}</strong>
                             <br />
-                            <small style={{ color: '#8C8C8C' }}>{matriculaEstudiante}</small>
+                            <small style={{ color: '#8C8C8C' }}>
+                              {obtenerMatriculaSolicitante(loan)}
+                            </small>
                           </td>
                           <td>
-                            {nombreMaterial}
+                            {obtenerNombreArticuloPrestado(loan)}
                             {loan?.codigo ? ` (${loan.codigo})` : ''}{' '}
                             <strong>(x{loan?.cantidad ?? 1})</strong>
                           </td>
-                          <td>{loan?.canchaOActividad || '-'}</td>
+                          <td>{loan?.canchaOActividad || loan?.cancha_o_actividad || '-'}</td>
                           <td>
                             <select
                               className="input-control"
@@ -361,12 +464,13 @@ export default function AdminPanel() {
                           </td>
                           <td>
                             <button
+                              type="button"
                               className="btn btn-success"
                               disabled={!loanIdNum || submittingId === loanIdNum}
                               onClick={() => handleReceiveMaterial(loan)}
                             >
                               <CheckCircle size={15} />{' '}
-                              {submittingId === loanIdNum ? 'Recibiendo...' : 'Recibir Material'}
+                              {submittingId === loanIdNum ? 'Liberando...' : 'Recibir Material'}
                             </button>
                           </td>
                         </tr>
@@ -384,7 +488,7 @@ export default function AdminPanel() {
               </div>
             )}
 
-            {/* PESTAÑA 3: GESTIÓN DE USUARIOS */}
+            {/* SECCIÓN 3: GESTIÓN DE USUARIOS */}
             {activeTab === 'users' && (
               <div>
                 <div className="input-group" style={{ maxWidth: 340 }}>
@@ -413,12 +517,15 @@ export default function AdminPanel() {
                         <th>Correo</th>
                         <th>Estatus</th>
                         <th>Rol (USER / ADMIN)</th>
+                        <th>Activar / Desactivar</th>
                       </tr>
                     </thead>
                     <tbody>
                       {filteredUsers.map((u, idx) => {
                         const uid = u?.id ?? u?._id ?? idx;
                         const rolActual = String(u?.role ?? u?.rol ?? 'USER').toUpperCase();
+                        const activo = estaUsuarioActivo(u);
+
                         return (
                           <tr key={uid}>
                             <td>
@@ -429,8 +536,12 @@ export default function AdminPanel() {
                             </td>
                             <td>{u?.email}</td>
                             <td>
-                              <span className="badge badge-activo-user">
-                                {u?.activo !== false ? 'Activo' : 'Inactivo'}
+                              <span
+                                className={`badge ${
+                                  activo ? 'badge-activo-user' : 'badge-desgastado'
+                                }`}
+                              >
+                                {activo ? 'Activo' : 'Inactivo'}
                               </span>
                             </td>
                             <td>
@@ -448,6 +559,23 @@ export default function AdminPanel() {
                                 <option value="ADMIN">ADMIN</option>
                               </select>
                             </td>
+                            <td>
+                              <button
+                                type="button"
+                                className={`btn ${activo ? 'btn-ghost' : 'btn-success'}`}
+                                onClick={() => handleToggleUserStatus(u)}
+                              >
+                                {activo ? (
+                                  <>
+                                    <UserX size={15} /> Desactivar
+                                  </>
+                                ) : (
+                                  <>
+                                    <UserCheck size={15} /> Activar
+                                  </>
+                                )}
+                              </button>
+                            </td>
                           </tr>
                         );
                       })}
@@ -464,7 +592,9 @@ export default function AdminPanel() {
           <div className="modal-backdrop">
             <form className="modal-box" onSubmit={handleSaveItem}>
               <h3 style={{ marginBottom: 16 }}>
-                {itemModal.mode === 'create' ? 'Nuevo Material Deportivo' : 'Editar Material Deportivo'}
+                {itemModal.mode === 'create'
+                  ? 'Nuevo Material Deportivo'
+                  : 'Editar Material Deportivo'}
               </h3>
 
               <div className="input-group">
